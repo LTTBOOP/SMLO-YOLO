@@ -1,0 +1,73 @@
+# Ultralytics YOLO 🚀, AGPL-3.0 license
+# 融合YOLO11-C3k2-UniRepLKNetBlock、HSpan、nmsfree特征的模型配置
+
+# Parameters
+nc: 80 # 类别数量
+scales: # 模型缩放参数
+  # [depth, width, max_channels]
+  n: [0.50, 0.25, 1024]
+  s: [0.50, 0.50, 1024]
+  m: [0.50, 1.00, 512]
+  l: [1.00, 1.00, 512]
+  x: [1.00, 1.50, 512]
+
+# 融合UniRepLKNetBlock的backbone（增强特征提取）
+backbone:
+  # [from, repeats, module, args]
+  - [-1, 1, Conv, [64, 3, 2]] # 0-P1/2
+  - [-1, 1, Conv, [128, 3, 2]] # 1-P2/4
+  - [-1, 2, C3k2, [256, False, 0.25]]
+  - [-1, 1, Conv, [256, 3, 2]] # 3-P3/8
+  - [-1, 2, C3k2, [512, False, 0.25]]
+  - [-1, 1, Conv, [512, 3, 2]] # 5-P4/16
+  - [-1, 2, C3k2, [512, True]]
+  - [-1, 1, Conv, [1024, 3, 2]] # 7-P5/32
+  - [-1, 2, C3k2, [1024, True]]
+  - [-1, 1, SPPF, [1024, 5]] # 9
+  - [-1, 2, C2PSA, [1024]] # 10
+
+
+# 融合HSpan注意力机制与nmsfree检测头的head
+head:
+  # 引入HSpan的通道注意力机制
+  - [-1, 1, ChannelAttention_HSFPN, []] # 11（对P5特征增强）
+  - [-1, 1, nn.Conv2d, [256, 1]] # 12（特征降维）
+  - [-1, 1, nn.ConvTranspose2d, [256, 3, 2, 1, 1]] # 13（上采样至P4尺度）
+
+  # 融合P4 backbone特征与注意力增强特征
+  - [6, 1, ChannelAttention_HSFPN, []] # 14（对backbone P4特征增强）
+  - [-1, 1, nn.Conv2d, [256, 1]] # 15（特征降维）
+  - [13, 1, ChannelAttention_HSFPN, [4, False]] # 16（对上采样特征增强）
+  - [[-1, -2], 1, Multiply, []] # 17（注意力加权）
+  - [[-1, 13], 1, Add, []] # 18（特征融合）
+  - [-1, 2, C3k2_UniRepLKNetBlock, [256, False]] # 19（P4特征处理）
+
+  # 上采样至P3尺度并融合
+  - [13, 1, nn.ConvTranspose2d, [256, 3, 2, 1, 1]] # 20（上采样至P3尺度）
+  - [4, 1, ChannelAttention_HSFPN, []] # 21（对backbone P3特征增强）
+  - [-1, 1, nn.Conv2d, [256, 1]] # 22（特征降维）
+  - [20, 1, ChannelAttention_HSFPN, [4, False]] # 23（对上采样特征增强）
+  - [[-1, -2], 1, Multiply, []] # 24（注意力加权）
+  - [[-1, 20], 1, Add, []] # 25（特征融合）
+  - [-1, 2, C3k2_UniRepLKNetBlock, [256, False]] # 26（P3特征处理）
+
+  # 下采样融合P4特征
+  - [-1, 1, nn.Conv2d, [256, 3, 2, 1]] # 27（下采样至P4尺度）
+  - [19, 1, ChannelAttention_HSFPN, []] # 28（对P4特征增强）
+  - [-1, 1, nn.Conv2d, [256, 1]] # 29（特征降维）
+  - [27, 1, ChannelAttention_HSFPN, [4, False]] # 30（对下采样特征增强）
+  - [[-1, -2], 1, Multiply, []] # 31（注意力加权）
+  - [[-1, 27], 1, Add, []] # 32（特征融合）
+  - [-1, 3, C3k2_UniRepLKNetBlock, [256, False]] # 33（P4特征再处理）
+
+  # 下采样融合P5特征
+  - [27, 1, nn.Conv2d, [256, 3, 2, 1]] # 34（下采样至P5尺度）
+  - [12, 1, ChannelAttention_HSFPN, []] # 35（对P5特征增强）
+  - [-1, 1, nn.Conv2d, [256, 1]] # 36（特征降维）
+  - [34, 1, ChannelAttention_HSFPN, [4, False]] # 37（对下采样特征增强）
+  - [[-1, -2], 1, Multiply, []] # 38（注意力加权）
+  - [[-1, 34], 1, Add, []] # 39（特征融合）
+  - [-1, 3, C3k2_UniRepLKNetBlock, [256, False]] # 40（P5特征处理）
+
+  # 采用nmsfree的v10Detect检测头
+  - [[26, 33, 40], 1, v10Detect, [nc]] # 检测输出（P3, P4, P5）

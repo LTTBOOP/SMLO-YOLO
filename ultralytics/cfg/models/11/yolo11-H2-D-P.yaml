@@ -1,0 +1,54 @@
+# Ultralytics YOLO 🚀, AGPL-3.0 license
+# Fused YOLO11 object detection model with P3-P5 outputs, integrating C3k2-PConv, HSFPN, and DySample features
+
+# Parameters
+nc: 80 # number of classes
+scales: # model compound scaling constants
+  # [depth, width, max_channels]
+  n: [0.50, 0.25, 1024] # summary: ~320 layers, ~2.8M parameters, ~7.0 GFLOPs
+  s: [0.50, 0.50, 1024] # summary: ~320 layers, ~9.6M parameters, ~22.0 GFLOPs
+  m: [0.50, 1.00, 512] # summary: ~410 layers, ~20.5M parameters, ~69.0 GFLOPs
+  l: [1.00, 1.00, 512] # summary: ~630 layers, ~25.8M parameters, ~88.0 GFLOPs
+  x: [1.00, 1.50, 512] # summary: ~630 layers, ~57.5M parameters, ~197.0 GFLOPs
+
+# Fused backbone (C3k2-PConv core with consistent feature extraction)
+backbone:
+  # [from, repeats, module, args]
+  - [-1, 1, Conv, [64, 3, 2]] # 0-P1/2
+  - [-1, 1, Conv, [128, 3, 2]] # 1-P2/4
+  - [-1, 2, C3k2, [256, False, 0.25]] # Integrated PConv
+  - [-1, 1, Conv, [256, 3, 2]] # 3-P3/8
+  - [-1, 2, C3k2, [512, False, 0.25]] # Integrated PConv
+  - [-1, 1, Conv, [512, 3, 2]] # 5-P4/16
+  - [-1, 2, C3k2, [512, True]] # Integrated PConv
+  - [-1, 1, Conv, [1024, 3, 2]] # 7-P5/32
+  - [-1, 2, C3k2, [1024, True]] # Integrated PConv
+  - [-1, 1, SPPF, [1024, 5]] # 9
+  - [-1, 2, C2PSA, [1024]] # 10
+
+# Fused head (HSFPN attention + DySample + multi-scale fusion)
+head:
+  # P5 path with HSFPN attention
+  - [-1, 1, ChannelAttention_HSFPN, []] # 11 (Attention on P5)
+  - [-1, 1, DySample, [2, 'lp']] # 12 (Dynamic upsampling)
+  - [[-1, 6], 1, Concat, [1]] # 13 (Cat P5 upsampled + P4 backbone)
+  - [-1, 2, C3k2_Faster_EMA, [512, False]] # 14
+
+  # P4 path with HSFPN attention
+  - [-1, 1, ChannelAttention_HSFPN, []] # 15 (Attention on P4)
+  - [-1, 1, DySample, [2, 'lp']] # 16 (Dynamic upsampling)
+  - [[-1, 4], 1, Concat, [1]] # 17 (Cat P4 upsampled + P3 backbone)
+  - [-1, 2, C3k2_Faster_EMA, [256, False]] # 18 (P3/8-small)
+
+  # P3 to P4 fusion
+  - [-1, 1, Conv, [256, 3, 2]] # 19 (Downsample P3)
+  - [[-1, 14], 1, Concat, [1]] # 20 (Cat P3 downsampled + P4 head)
+  - [-1, 2, C3k2_Faster_EMA, [512, False]] # 21 (P4/16-medium)
+
+  # P4 to P5 fusion
+  - [-1, 1, Conv, [512, 3, 2]] # 22 (Downsample P4)
+  - [[-1, 11], 1, Concat, [1]] # 23 (Cat P4 downsampled + P5 head)
+  - [-1, 2, C3k2_Faster_EMA, [1024, True]] # 24 (P5/32-large)
+
+  # Final detection layer
+  - [[18, 21, 24], 1, Detect, [nc]] # Detect(P3, P4, P5)

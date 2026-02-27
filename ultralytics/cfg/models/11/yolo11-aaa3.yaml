@@ -1,0 +1,69 @@
+# Ultralytics YOLO 🚀, AGPL-3.0 license
+# 融合GhostDynamicConv+BiFPN+CoordAtt的YOLO11模型，适用于草莓检测等轻量场景
+
+# 参数配置
+nc: 80  # 类别数，草莓检测可改为1
+scales:  # 模型缩放参数
+  n: [0.50, 0.25, 1024]
+  s: [0.50, 0.50, 1024]
+  m: [0.50, 1.00, 512]
+  l: [1.00, 1.00, 512]
+  x: [1.00, 1.50, 512]
+fusion_mode: bifpn  # 轻量化多尺度融合模式
+node_mode: C3k2_GhostDynamicConv  # 轻量Ghost动态卷积节点
+head_channel: 256  # 头部通道数
+
+# 保持原始backbone（不修改）
+backbone:
+  # [from, repeats, module, args]
+  - [-1, 1, Conv, [64, 3, 2]] # 0-P1/2
+  - [-1, 1, Conv, [128, 3, 2]] # 1-P2/4
+  - [-1, 2, C3k2, [256, False, 0.25]]
+  - [-1, 1, Conv, [256, 3, 2]] # 3-P3/8
+  - [-1, 2, C3k2, [512, False, 0.25]]
+  - [-1, 1, Conv, [512, 3, 2]] # 5-P4/16
+  - [-1, 2, C3k2, [512, True]]
+  - [-1, 1, Conv, [1024, 3, 2]] # 7-P5/32
+  - [-1, 2, C3k2, [1024, True]]
+  - [-1, 1, SPPF, [1024, 5]] # 9
+  - [-1, 2, C2PSA, [1024]] # 10
+
+# 融合BiFPN特征融合与CoordAtt注意力的head
+head:
+  # 从backbone提取特征并统一通道
+  - [4, 1, Conv, [head_channel]]  # 11-P3/8 (来自backbone层4)
+  - [6, 1, Conv, [head_channel]]  # 12-P4/16 (来自backbone层6)
+  - [10, 1, Conv, [head_channel]]  # 13-P5/32 (来自backbone层10)
+
+  # 上采样融合P5->P4
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']] # 14 (P5上采样)
+  - [[-1, 12], 1, Fusion, [fusion_mode]] # 15 (融合P5上采样与P4)
+  - [-1, 1, CoordAtt, []] # 16 (加入坐标注意力，增强位置敏感性)
+  - [-1, 3, node_mode, [head_channel, False]] # 17-P4/16 (轻量Ghost动态卷积处理)
+
+  # 上采样融合P4->P3
+  - [-1, 1, nn.Upsample, [None, 2, 'nearest']] # 18 (P4上采样)
+  - [[-1, 11], 1, Fusion, [fusion_mode]] # 19 (融合P4上采样与P3)
+  - [-1, 1, CoordAtt, []] # 20 (坐标注意力)
+  - [-1, 3, node_mode, [head_channel, False]] # 21-P3/8
+
+  # 下采样融合P2->P3 (增强小目标特征)
+  - [2, 1, Conv, [head_channel, 3, 2]] # 22 (P2下采样，来自backbone层2)
+  - [[-1, 11, 21], 1, Fusion, [fusion_mode]] # 23 (多尺度融合)
+  - [-1, 1, CoordAtt, []] # 24 (坐标注意力)
+  - [-1, 3, node_mode, [head_channel, False]] # 25-P3/8
+
+  # 下采样融合P3->P4
+  - [-1, 1, Conv, [head_channel, 3, 2]] # 26 (P3下采样)
+  - [[-1, 12, 17], 1, Fusion, [fusion_mode]] # 27 (多尺度融合)
+  - [-1, 1, CoordAtt, []] # 28 (坐标注意力)
+  - [-1, 3, node_mode, [head_channel, False]] # 29-P4/16
+
+  # 下采样融合P4->P5
+  - [-1, 1, Conv, [head_channel, 3, 2]] # 30 (P4下采样)
+  - [[-1, 13], 1, Fusion, [fusion_mode]] # 31 (融合P4下采样与P5)
+  - [-1, 1, CoordAtt, []] # 32 (坐标注意力)
+  - [-1, 3, node_mode, [head_channel, False]] # 33-P5/32
+
+  # 检测头（输出P3/P4/P5多尺度特征）
+  - [[25, 29, 33], 1, Detect_LADH, [nc]]
